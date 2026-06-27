@@ -1,0 +1,23 @@
+model:
+  name: "FasterRCNN_ResNet50_FPN"
+  confidence_threshold: 0.6
+  device: "cuda:0"  # Will fallback to cpu if cuda is not available
+
+tracking:
+  # COCO Class IDs
+  classes:
+    - 1  # person
+    - 2  # bicycle
+    - 3  # car
+    - 4  # motorcycle
+    - 6  # bus
+    - 8  # truck
+
+analytics:
+  line_crossing:
+    # Virtual line coordinates (x1, y1, x2, y2)
+    # Adjust based on the video resolution. Defaulting for a typical 720p/1080p frame.
+    x1: 0
+    y1: 250
+    x2: 640
+    y2: 250
