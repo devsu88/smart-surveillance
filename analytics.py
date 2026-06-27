@@ -1,3 +1,45 @@
+import json
+import time
+import os
+import threading
+import queue
+from collections import deque
+
+class BackgroundExporter:
+    """
+    Asynchronous data exporter. Runs a daemon thread that pulls line crossing events
+    from a queue and writes them to a JSON Lines (JSONL) file.
+    This prevents the main I/O from blocking the OpenCV rendering loop.
+    """
+    def __init__(self, output_file="outputs/crossings.jsonl"):
+        self.output_file = output_file
+        os.makedirs(os.path.dirname(self.output_file), exist_ok=True)
+        self.queue = queue.Queue()
+        
+        self.worker = threading.Thread(target=self._run, daemon=True)
+        self.worker.start()
+        
+    def _run(self):
+        while True:
+            try:
+                event = self.queue.get()
+                if event is None:
+                    break
+                with open(self.output_file, 'a') as f:
+                    f.write(json.dumps(event) + "\n")
+                self.queue.task_done()
+            except Exception as e:
+                print(f"[Exporter Error] {e}")
+                
+    def log_crossing(self, object_id, class_name, direction="in"):
+        event = {
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "object_id": object_id,
+            "class": class_name,
+            "direction": direction
+        }
+        self.queue.put(event)
+
 class LineCrossingAnalytics:
     """
     Handles the geometric logic for line crossing detection.
@@ -34,6 +76,14 @@ class LineCrossingAnalytics:
         # A dictionary to maintain the count of valid line crossing events per class ID.
         # Key: class_id, Value: count
         self.class_counts = {}
+        
+        # MLOps Upgrades: Asynchronous exporter and Anti-Flickering Buffer
+        self.exporter = BackgroundExporter()
+        
+        # Buffer to store recent crossings: (timestamp, class_id, x_center)
+        self.recent_crossings = deque(maxlen=30)
+        self.flicker_time_threshold = 3.0  # seconds
+        self.flicker_dist_threshold = 100.0  # pixels
 
     def evaluate_point(self, x, y):
         """
@@ -49,13 +99,14 @@ class LineCrossingAnalytics:
         """
         return (self.A * x) + (self.B * y) + self.C
 
-    def process(self, tracks):
+    def process(self, tracks, coco_names=None):
         """
         Processes the current frame's tracking data to detect line crossings.
         
         Args:
             tracks (list or numpy.ndarray): Array of active tracks. 
                 Each track is expected to have at least [x1, y1, x2, y2, object_id, (optional) class_id].
+            coco_names (dict, optional): Mapping of class_id to string names for logging.
                 
         Returns:
             dict: The updated dictionary of crossing counts per class.
@@ -97,9 +148,32 @@ class LineCrossingAnalytics:
                 # Opposite signs geometrically imply that the line segment connecting the previous 
                 # and current centroids intersects our virtual boundary line.
                 if (val_prev * val_curr) < 0:
+                    now = time.time()
+                    
+                    # 1. Anti-Flickering Logic
+                    # Check if a similar object crossed recently
+                    is_flicker = False
+                    for (t, c_id, x_c) in self.recent_crossings:
+                        if (now - t) < self.flicker_time_threshold and c_id == class_id:
+                            if abs(x_center - x_c) < self.flicker_dist_threshold:
+                                is_flicker = True
+                                break
+                                
                     self.counted_ids.add(obj_id)
-                    # Increment the counter for this specific class
-                    self.class_counts[class_id] = self.class_counts.get(class_id, 0) + 1
+                    
+                    if not is_flicker:
+                        # Valid crossing, not a duplicate tracker ID
+                        self.class_counts[class_id] = self.class_counts.get(class_id, 0) + 1
+                        self.recent_crossings.append((now, class_id, x_center))
+                        
+                        # 2. Asynchronous Logging
+                        class_name = "Unknown"
+                        if coco_names and class_id != -1:
+                            class_name = coco_names.get(class_id, "Unknown")
+                            
+                        # Infer direction based on the sign change
+                        direction = "down" if val_curr > val_prev else "up"
+                        self.exporter.log_crossing(obj_id, class_name, direction)
                     
         # Update the temporal history. We discard objects that are no longer tracked
         # to prevent memory leaks over long video streams.

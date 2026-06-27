@@ -4,6 +4,9 @@ import time
 import argparse
 import numpy as np
 import os
+import psutil
+import torch
+from torch.utils.tensorboard import SummaryWriter
 from detection import ObjectDetector
 from tracking import SortTracker
 from analytics import LineCrossingAnalytics
@@ -56,10 +59,18 @@ def main():
     pt1 = (line_cfg['x1'], line_cfg['y1'])
     pt2 = (line_cfg['x2'], line_cfg['y2'])
     
+    # Mapping standard COCO dataset class IDs to human-readable labels
+    coco_names = {1: 'Person', 2: 'Bicycle', 3: 'Car', 4: 'Motorcycle', 6: 'Bus', 8: 'Truck'}
+    
     # Variables for calculating real-time Frames Per Second (FPS)
     fps_time = time.time()
     fps_count = 0
     fps = 0
+    
+    # TensorBoard writer setup
+    print("[App] Initializing TensorBoard...")
+    writer = SummaryWriter(log_dir="runs/smart_surveillance")
+    frame_idx = 0
 
     print("[App] Entering main loop. Press 'q' to quit.")
     
@@ -91,16 +102,13 @@ def main():
         # The tracker returns the updated bounding boxes along with a persistent object ID.
         # Format: [[x1, y1, x2, y2, object_id, class_id], ...]
         # We process these tracks to determine if anyone crossed the virtual line.
-        class_counts = analytics.process(tracks)
+        class_counts = analytics.process(tracks, coco_names=coco_names)
         
         # ---------------------------------------------------------
         # 4. Rendering & Visualization
         # ---------------------------------------------------------
         # Draw the virtual boundary line in red
         cv2.line(frame, pt1, pt2, (0, 0, 255), 2)
-        
-        # Mapping standard COCO dataset class IDs to human-readable labels
-        coco_names = {1: 'Person', 2: 'Bicycle', 3: 'Car', 4: 'Motorcycle', 6: 'Bus', 8: 'Truck'}
         
         for trk in tracks:
             # Safely unpack the tracking data depending on whether class_id was returned
@@ -131,6 +139,16 @@ def main():
             fps = fps_count
             fps_count = 0
             fps_time = time.time()
+            
+        # Log resources and metrics to TensorBoard every 30 frames
+        frame_idx += 1
+        if frame_idx % 30 == 0:
+            cpu_usage = psutil.cpu_percent()
+            vram_usage = torch.cuda.memory_allocated() / (1024 ** 2) if torch.cuda.is_available() else 0.0
+            
+            writer.add_scalar("Performance/FPS", fps, frame_idx)
+            writer.add_scalar("Performance/CPU_Usage_Percent", cpu_usage, frame_idx)
+            writer.add_scalar("Performance/VRAM_Usage_MB", vram_usage, frame_idx)
             
         # Display performance metrics and the total business count on screen
         cv2.putText(frame, f"FPS: {fps}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 0), 2)
