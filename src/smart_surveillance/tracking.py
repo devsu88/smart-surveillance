@@ -2,6 +2,7 @@ import numpy as np
 from filterpy.kalman import KalmanFilter
 from scipy.optimize import linear_sum_assignment
 
+
 def iou_batch(bb_test, bb_gt):
     """
     Computes the Intersection over Union (IoU) between two sets of bounding boxes.
@@ -62,15 +63,15 @@ def convert_x_to_bbox(x, score=None):
     else:
         return np.array([x[0] - w / 2., x[1] - h / 2., x[0] + w / 2., x[1] + h / 2., score]).reshape((1, 5))
 
-class KalmanBoxTracker(object):
+class KalmanBoxTracker:
     """
     This class represents the internal state of individual tracked objects.
     It encapsulates a Kalman Filter to predict the object's position in the next frame.
     """
-    count = 0
-    def __init__(self, bbox):
+    def __init__(self, bbox, track_id):
         """
         Initializes a tracker using the initial bounding box detection.
+        The id is assigned by the owning SortTracker, so ids restart for every tracker instance.
         """
         # Define a constant velocity model (7 state variables, 4 observed variables)
         self.kf = KalmanFilter(dim_x=7, dim_z=4)
@@ -101,8 +102,7 @@ class KalmanBoxTracker(object):
         
         # Tracking metadata
         self.time_since_update = 0
-        self.id = KalmanBoxTracker.count
-        KalmanBoxTracker.count += 1
+        self.id = track_id
         self.history = []
         self.hits = 0
         self.hit_streak = 0
@@ -227,8 +227,9 @@ class SortTracker:
         self.iou_threshold = iou_threshold
         self.trackers = []
         self.frame_count = 0
+        self._next_id = 0
 
-    def update(self, dets=np.empty((0, 5))):
+    def update(self, dets=None):
         """
         Updates the tracker with the detections from the current frame.
         
@@ -238,6 +239,8 @@ class SortTracker:
         Returns:
             numpy.ndarray: Array of valid tracking results in format [[x1, y1, x2, y2, id, class_id], ...]
         """
+        if dets is None:
+            dets = np.empty((0, 5))
         self.frame_count += 1
         
         # 1. Predict the new locations of all existing trackers
@@ -257,7 +260,7 @@ class SortTracker:
             self.trackers.pop(t)
             
         # 2. Associate new detections to the predicted tracker locations
-        matched, unmatched_dets, unmatched_trks = associate_detections_to_trackers(dets, trks, self.iou_threshold)
+        matched, unmatched_dets, _ = associate_detections_to_trackers(dets, trks, self.iou_threshold)
 
         # 3. Update matched trackers with the actual assigned detections
         for m in matched:
@@ -268,7 +271,8 @@ class SortTracker:
 
         # 4. Create and initialize new trackers for unmatched detections
         for i in unmatched_dets:
-            trk = KalmanBoxTracker(dets[i, :4])
+            trk = KalmanBoxTracker(dets[i, :4], self._next_id)
+            self._next_id += 1
             if dets.shape[1] >= 6:
                 trk.class_id = dets[i, 5]
             self.trackers.append(trk)

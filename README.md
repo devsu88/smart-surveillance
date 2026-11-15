@@ -1,81 +1,120 @@
-# Smart Surveillance & Line Crossing Engine 🚀
+# Smart Surveillance
 
-A production-ready, modular computer vision system designed for real-time object detection, tracking, and business analytics. The engine uses PyTorch (Faster R-CNN) for detection and the SORT algorithm for tracking. It features an advanced geometric engine to track crossing events across a virtual boundary, categorized dynamically by object class (e.g., Cars, Persons).
+Detects people and vehicles in a video, tracks each one with a persistent ID, and counts how many cross a virtual
+line, split by class (cars, persons, trucks…). It runs on files and cameras, writes an annotated video and a JSON-lines
+log of every crossing, and its detector and tracker can be reused as a library.
 
-## 📸 Demo
-![Line Crossing Demo](outputs/screenshot_20260627-130246.png)
+![Line-crossing demo](docs/demo.png)
 
-## ✨ Features
-* **Real-Time Object Detection**: Uses a pre-trained `FasterRCNN_ResNet50_FPN` model to detect objects with high accuracy.
-* **Persistent Tracking (SORT)**: Implements the Simple Online and Realtime Tracking algorithm using Kalman Filters and the Hungarian Algorithm to assign persistent IDs to objects across frames.
-* **Anti-Flickering Buffer**: A spatial-temporal memory buffer robust against short-term occlusions and tracker ID-switches.
-* **Granular Business Analytics**: Geometrically tracks object centroids to calculate exact line-crossing events. Counts are dynamically split per COCO class (e.g., Cars, Persons, Trucks).
-* **Asynchronous Data Export**: Non-blocking background thread that logs structured JSON line-crossing events into `outputs/crossings.jsonl` for downstream business intelligence.
-* **Resource Monitoring**: Tracks CPU, VRAM, and FPS metrics, seamlessly integrated with TensorBoard.
-* **GPU Acceleration First**: Automatically detects and leverages NVIDIA CUDA for massive performance gains, falling back to CPU if no GPU is available.
-* **100% Reproducible**: Fully Dockerized using official PyTorch CUDA runtime images.
-* **Clean OOP Architecture**: Designed with maintainability in mind. Configuration, Detection, Tracking, and Analytics are completely decoupled.
+## How it works
 
-## 📁 Architecture Overview
-* `config.yaml`: Centralized configuration for model thresholds, class selection, and line coordinates.
-* `detection.py`: Wrapper around PyTorch torchvision models.
-* `tracking.py`: Implementation of the SORT tracking algorithm.
-* `analytics.py`: Geometric calculations using algebraic line equations to validate crossing events.
-* `app.py`: The main orchestrator handling the video stream loop and OpenCV rendering.
-
-## 🛠️ Installation
-
-This project uses `uv` as the ultra-fast Python package manager.
-
-1. Ensure you have `uv` installed.
-2. Clone the repository and navigate to the project root.
-3. Install the dependencies (automatically manages PyTorch with CUDA 12.1 support):
-```bash
-uv sync
+```mermaid
+flowchart LR
+    V[Video frame] --> D[Detector]
+    D -- boxes, class, score --> T[SORT tracker]
+    T -- boxes with persistent IDs --> A[Line-crossing analytics]
+    A --> C[Counters per class]
+    A --> E[(events.jsonl)]
+    T --> R[Renderer]
+    C --> R
+    R --> O[Annotated video]
 ```
 
-## 🚀 Usage
+- **Detector** (`detection.py`): returns `[x1, y1, x2, y2, score, class_id]` for the configured COCO classes. Backends:
 
-Run the main application passing the video source via the command line interface:
+  | Backend (`model.name`) | Library | Licence | Notes |
+  |---|---|---|---|
+  | `fasterrcnn_resnet50_fpn` (default) | torchvision | BSD | accurate, slow |
+  | `fasterrcnn_mobilenet_v3_large_fpn` | torchvision | BSD | lighter, for CPU or weak GPUs |
+  | `rtdetr_r18vd`, `rtdetr_r50vd` | Hugging Face transformers | Apache-2.0 | real-time transformer detector |
+
+  YOLO was left out on purpose: the common implementation is AGPL-licensed, which would carry over to any project
+  that builds on this one.
+- **Tracker** (`tracking.py`): SORT, a Kalman filter per object plus Hungarian assignment on box overlap. IDs restart
+  for every tracker instance.
+- **Analytics** (`analytics.py`): remembers on which side of the line each object was last seen. A crossing counts when
+  it appears on the other side **and** its path cuts the line *segment* (not the infinite line through it). Each object
+  counts once. An anti-flicker rule ignores a same-class crossing shortly after and near another one, which is
+  how a tracker ID switch looks. That window runs on **video time**, so results do not depend on processing speed.
+- **Events**: each counted crossing is appended to a JSONL file by a background thread, so disk I/O never slows the video loop.
+
+## Install
 
 ```bash
-# To run on a local video file
-uv run app.py --source samples/13039992_640_360_30fps.mp4
-
-# To run using your primary webcam
-uv run app.py --source 0
+uv sync                       # tracker, analytics, CLI (no neural network)
+uv sync --extra torchvision   # + Faster R-CNN backends (installs torch)
+uv sync --extra rtdetr        # + RT-DETR backends (installs torch and transformers)
 ```
 
-### Controls
-* Press **`q`** while the video window is focused to exit the stream gracefully.
+The detector backends are extras on purpose: torch is several gigabytes, and the tracker, the analytics and the tests
+do not need it.
 
-## ⚙️ Configuration
-All behavioral parameters are externalized in `config.yaml`. 
+## Use
 
-* **To move the red crossing line:** Adjust the `analytics.line_crossing` (x1, y1, x2, y2) coordinates to fit your camera's perspective and resolution.
-* **To track different objects:** Modify the `tracking.classes` array using standard COCO Dataset IDs (e.g., 1 for Person, 3 for Car).
-* **To improve accuracy/reduce noise:** Adjust the `model.confidence_threshold` (default is 0.6).
-
----
-
-## 📊 MLOps Integration
-
-### TensorBoard Monitoring
-The application automatically logs system resources (CPU, GPU VRAM) and pipeline performance (FPS). To view the dashboards in real-time, run:
 ```bash
-uv run tensorboard --logdir runs/
+# annotated video + summary, no display needed
+uv run smart-surveillance --source road.mp4 --output annotated.mp4 --events crossings.jsonl
+
+# live window from the webcam (press q to quit)
+uv run smart-surveillance --source 0 --display
 ```
-Then navigate to `http://localhost:6006` in your browser.
 
-### Asynchronous Export
-Check `outputs/crossings.jsonl` to see real-time crossing events being appended continuously without impacting video rendering performance.
+It prints a summary such as `{"frames": 900, "fps": 24.1, "counts": {"Car": 7, "Person": 3}}`. Other options:
+`--config my.yaml`, `--max-frames N`, `--tensorboard DIR` (FPS to TensorBoard; needs `uv sync --extra monitoring`).
 
-### Docker
-To build and run the containerized application (requires NVIDIA Container Toolkit for GPU acceleration):
+### Configuration
+
+The defaults ship with the package (`src/smart_surveillance/default_config.yaml`); pass your own file with `--config`.
+
+- `model.name`, `model.confidence_threshold`, `model.device` (falls back to CPU without CUDA)
+- `tracking.classes`: COCO ids to follow (1 person, 2 bicycle, 3 car, 4 motorcycle, 6 bus, 8 truck)
+- `analytics.line_crossing`: the line `x1, y1, x2, y2` in pixels. **Set it for your camera and resolution.**
+
+### As a library
+
+```python
+from smart_surveillance import Pipeline, load_config
+
+pipeline = Pipeline.from_config(load_config(), events_path="crossings.jsonl")
+result = pipeline.process(frame_bgr, timestamp=seconds_into_video)
+result.tracks   # [x1, y1, x2, y2, track_id, class_id]
+result.counts   # {class_id: crossings so far}
+pipeline.close()
+```
+
+## Compare detectors on your hardware
+
 ```bash
-# Build the image
+uv run smart-surveillance-benchmark --source road.mp4 --frames 100
+```
+
+prints milliseconds per frame and FPS for each backend on the same frames. No numbers are published here because the
+speed depends heavily on the GPU; run it before choosing a backend.
+
+## Tests
+
+```bash
+uv run pytest
+```
+
+38 tests, none of which need torch or a GPU: the tracker on synthetic boxes, the line geometry (segment limits,
+points exactly on the line, diagonal lines, anti-flicker, event export), the whole pipeline and the CLI on a generated
+video with a scripted detector. CI runs lint and tests on every push.
+
+## Docker
+
+```bash
 docker build -t smart-surveillance .
-
-# Run the container with GPU support and X11 forwarding (Linux)
-docker run --gpus all -e DISPLAY=$DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix smart-surveillance
+docker run --gpus all -v "$PWD/videos:/data" smart-surveillance --source /data/in.mp4 --output /data/out.mp4
 ```
+
+The image is headless: it writes the annotated video instead of opening a window.
+
+## Limitations
+
+- **The detector backends are not covered by automated tests**, since they need torch. The Faster R-CNN code is the
+  original; the RT-DETR backend and the benchmark were added without being run on a GPU yet.
+- SORT uses box overlap only (no appearance features), so IDs can switch when objects cross or are hidden for long.
+- Each object is counted once, in whichever direction it first crosses.
+- The line is fixed per camera and not calibrated automatically; perspective is not corrected.
+- No sample video is included (the one in the first version was third-party footage). Use any video.

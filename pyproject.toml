@@ -1,20 +1,39 @@
 [project]
 name = "smart-surveillance"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.2.0"
+description = "Real-time object detection, SORT tracking and line-crossing analytics"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "filterpy>=1.4.5",
     "numpy>=2.5.0",
     "opencv-python>=4.13.0.92",
-    "psutil",
     "pyyaml>=6.0.3",
     "scipy>=1.18.0",
-    "tensorboard",
-    "torch",
-    "torchvision",
 ]
+
+[project.optional-dependencies]
+# Pick one detector backend (both need torch):
+torchvision = ["torch", "torchvision"]               # Faster R-CNN
+rtdetr = ["torch", "torchvision", "transformers"]    # RT-DETR (recommended)
+monitoring = ["tensorboard", "psutil"]
+
+[project.scripts]
+smart-surveillance = "smart_surveillance.cli:main"
+smart-surveillance-benchmark = "smart_surveillance.benchmark:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/smart_surveillance"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [[tool.uv.index]]
 name = "pytorch-cu121"
